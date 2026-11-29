@@ -76,7 +76,7 @@ fun ClauseGuardScreen(modifier: Modifier = Modifier) {
                         )
                         result = response
                     } catch (e: Exception) {
-                        result = "Error: ${e.message}"
+                        result = "Error: ${e::class.simpleName}: ${e.message}\nCause: ${e.cause?.javaClass?.simpleName}: ${e.cause?.message}"
                     } finally {
                         isLoading = false
                     }

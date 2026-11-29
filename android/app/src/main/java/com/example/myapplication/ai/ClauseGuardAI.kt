@@ -7,32 +7,70 @@ import com.google.firebase.ai.OnDeviceConfig
 import com.google.firebase.ai.ai
 import com.google.firebase.ai.type.GenerativeBackend
 import com.google.firebase.ai.type.PublicPreviewAPI
+import com.google.firebase.ai.type.ThinkingLevel
 import com.google.firebase.ai.type.content
+import com.google.firebase.ai.type.generationConfig
+import com.google.firebase.ai.type.thinkingConfig
+import kotlin.coroutines.cancellation.CancellationException
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.withTimeout
 
 class ClauseGuardAI {
 
-    private val cloudModelName = "gemini-2.5-flash"
+    private val primaryModel = "gemini-3.5-flash-lite"
+    private val fallbackModel = "gemini-3.6-flash"
 
-    /**
-     * 1. SCAN CLAUSE (Hybrid: On-Device First, Cloud Fallback)
-     * Uses Gemini Nano via Android AICore when supported; falls back to Cloud automatically.
-     */
+    private val fastConfig = generationConfig {
+        thinkingConfig = thinkingConfig {
+            thinkingLevel = ThinkingLevel.LOW
+        }
+    }
+
+    // On-device first, cloud fallback
     @OptIn(PublicPreviewAPI::class)
-    private val hybridModel = Firebase.ai(backend = GenerativeBackend.googleAI())
+    private fun hybrid(name: String) = Firebase.ai(backend = GenerativeBackend.googleAI())
         .generativeModel(
-            modelName = cloudModelName,
+            modelName = name,
+            generationConfig = fastConfig,
+
             onDeviceConfig = OnDeviceConfig(mode = InferenceMode.PREFER_ON_DEVICE),
         )
 
-    /**
-     * 2. NEGOTIATE / COUNTER-DRAFT (Explicit Cloud Escalation)
-     */
+    // Always cloud
     @OptIn(PublicPreviewAPI::class)
-    private val cloudOnlyModel = Firebase.ai(backend = GenerativeBackend.googleAI())
+    private fun cloudOnly(name: String) = Firebase.ai(backend = GenerativeBackend.googleAI())
         .generativeModel(
-            modelName = cloudModelName,
+            modelName = name,
+            generationConfig = fastConfig,
             onDeviceConfig = OnDeviceConfig(mode = InferenceMode.ONLY_IN_CLOUD),
         )
+
+    // Try the primary model; if it fails, try the fallback and report both errors if that fails too
+    private suspend fun withFallback(block: suspend (String) -> String): String {
+        val firstError: String
+        try {
+            return "[$primaryModel]\n" + withTimeout(30_000) { block(primaryModel) }
+        } catch (e: TimeoutCancellationException) {
+            firstError = "timed out after 30s"
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            firstError = "${e.javaClass.simpleName}: ${e.message}"
+        }
+
+        try {
+            return "[$fallbackModel]\n" + withTimeout(30_000) { block(fallbackModel) }
+        } catch (e: TimeoutCancellationException) {
+            throw Exception("$primaryModel: $firstError\n\n$fallbackModel: timed out after 30s")
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            throw Exception(
+                "$primaryModel: $firstError\n\n" +
+                        "$fallbackModel: ${e.javaClass.simpleName}: ${e.message}"
+            )
+        }
+    }
 
     suspend fun scanClause(clauseText: String? = null, photo: Bitmap? = null): String {
         val prompt = """
@@ -47,8 +85,9 @@ class ClauseGuardAI {
             photo?.let { image(it) }
         }
 
-        val response = hybridModel.generateContent(inputContent)
-        return response.text ?: "No analysis returned."
+        return withFallback { name ->
+            hybrid(name).generateContent(inputContent).text ?: "No analysis returned."
+        }
     }
 
     suspend fun draftCounterProposal(clauseText: String, context: String): String {
@@ -61,7 +100,8 @@ class ClauseGuardAI {
             and aligns with standard fair market norms.
         """.trimIndent()
 
-        val response = cloudOnlyModel.generateContent(prompt)
-        return response.text ?: "Could not generate counter-proposal."
+        return withFallback { name ->
+            cloudOnly(name).generateContent(prompt).text ?: "Could not generate counter-proposal."
+        }
     }
 }
