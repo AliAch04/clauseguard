@@ -31,14 +31,6 @@ export function App() {
   const handleScan = async () => {
     if (!text.trim() && !file) return;
 
-    if (file?.type === 'application/pdf' && !navigator.onLine) {
-      setError(
-        'Offline Mode: Multi-page PDF documents require Gemini Cloud. Reconnect to the internet or scan a photo/text snippet locally.'
-      );
-      setAnalysis(null);
-      return;
-    }
-
     setIsLoading(true);
     setError(null);
 
